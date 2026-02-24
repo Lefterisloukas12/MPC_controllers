@@ -1,0 +1,410 @@
+#include <stdio.h>
+#include <gsl/gsl_sf_bessel.h> // Testing your GSL install
+#include <math.h>
+#include <gsl/gsl_matrix.h>
+#include <gsl/gsl_blas.h>
+#include <gsl/gsl_permutation.h>
+#include <gsl/gsl_linalg.h>
+// Helper function to print matrices in a human-readable grid
+void print_matrix(const char *name, gsl_matrix *m) {
+    printf("%s (%zu x %zu):\n", name, m->size1, m->size2);
+    for (size_t i = 0; i < m->size1; i++) {
+        printf("  ");
+        for (size_t j = 0; j < m->size2; j++) {
+            printf("%8.3f ", gsl_matrix_get(m, i, j));
+        }
+        printf("\n");
+    }
+    printf("\n");
+}
+
+
+int main() {
+    //Define also the global counters for the problem
+    int i,j;
+    //Firstly express the parameters that are going to be inserted as a the augmented model of this state space plant//
+    //These are the matrix parameters of the state space model
+    double a,b;
+    int Nc;
+    int Np;
+    Np = 10;
+    Nc = 9;
+    //Creation of 2 matrices
+    gsl_matrix *A = gsl_matrix_alloc(2,2);
+    gsl_matrix *B = gsl_matrix_alloc(2,1); 
+    gsl_matrix *C = gsl_matrix_alloc(1,2);
+    //---------------------------------//
+    //Matrix initialization to zero 
+    gsl_matrix_set_zero(A);
+    gsl_matrix_set_zero(B);
+    gsl_matrix_set_zero(C);
+    //Define the augmented model parameters and form it 
+    //---------------------------------//
+    // A matrix for the problem //
+    a=0.8;
+    b=0.1;
+    for (i=0; i<2; i++)
+        gsl_matrix_set(A,i,0,a);
+    //Declare the diagonal (m,m) element as 1:
+    gsl_matrix_set(A,1,1, 1);
+    // B matrix formation
+    for (i=0; i<2; i++)
+        gsl_matrix_set(B,i,0,b);
+    //C matrix formation for the problem 
+    gsl_matrix_set(C,0,1,1);
+    //--------------------------------------------------//
+    //Print out sections for the matrices
+    printf("A =\n");
+    gsl_matrix_fprintf(stdout, A, "%8.3f");
+    printf("\nB =\n");
+    gsl_matrix_fprintf(stdout, B, "%8.3f");
+    printf("\nC =\n");
+    gsl_matrix_fprintf(stdout, C, "%8.3f");
+    printf("\n");
+
+
+
+    // Show input matrices
+    print_matrix("A (Augmented)", A);
+    print_matrix("B (Augmented)", B);
+    print_matrix("C", C);
+    //------------------------------------------------//
+    //Form the generall model over which the actuall integration for the optimizer will happen
+    //Initialize the matrix for the result based on the Nc and Np you stated
+    //incorporate partial F matrix
+    gsl_matrix *Fpart   = gsl_matrix_alloc(1,2);
+    gsl_matrix *F       = gsl_matrix_alloc(Np,2);
+    gsl_matrix *Ainitial= gsl_matrix_alloc(2,2);
+    gsl_matrix *Atemp   = gsl_matrix_alloc(2,2);
+
+    gsl_matrix_set_zero(Fpart);
+    gsl_matrix_set_zero(F);
+    gsl_matrix_memcpy(Ainitial, A);
+//Loop for F matrix formation 
+    for (i=1;i<Np+1;i++){
+        if (i==1){
+            gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,C,Ainitial,0.0,Fpart);
+            //i want to assign the values for the fpartial to the 1,2 line
+
+        }
+            else{
+            gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,Ainitial,A,0.0,Atemp);
+            //nitialize as Ainitial and then the Atemp is the Ainitial == atemp
+            //copy the values from the last matrix after the multiplication
+            //-----Multiplication section 
+            gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,C,Atemp,0.0,Fpart);
+            //-------------------------//
+
+            gsl_matrix_memcpy(Ainitial,Atemp);
+            };
+            /* F(i-1, :) = Fpart(0, :) */
+    gsl_matrix_set(F, i-1, 0, gsl_matrix_get(Fpart, 0, 0));
+    gsl_matrix_set(F, i-1, 1, gsl_matrix_get(Fpart, 0, 1));
+        }
+        printf("F =\n");
+    gsl_matrix_fprintf(stdout, F, "%8.3f");
+    printf("\n");
+    
+    
+    print_matrix("F (Prediction Matrix)", F);
+    
+    //----------------------- Now for the hardr implementation--------------------------//
+    //Building the Φ matrix for the optimization problem 
+    //Start of with the discrete not reciding horizon controller
+    //=============Global initialization of the PHI matrix============================//
+    //also initialize the matrix for every first element in the diagonal axis
+    // Be carefull also use the actuall thing in order to unwrap the matrix operations for the problem get the retrieve value by naming it as an actuall double variable 
+    //Initialize the PHI matrix for this problem
+    gsl_matrix* CB = gsl_matrix_alloc(1,1); 
+    gsl_matrix_set_zero(CB);
+    //Computation of the CB matrix
+    gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,C,B,0,CB);
+    //Get the value as an actuall sign for the problem 
+    double val = gsl_matrix_get(CB,0,0);
+    gsl_matrix * PHI = gsl_matrix_alloc(Np,Nc);
+    gsl_matrix_set_zero(PHI);
+    //Initialize the matrixes for the actuall 
+    gsl_matrix* CA = gsl_matrix_alloc(1,2);
+    gsl_matrix* CAB_gen = gsl_matrix_alloc(1,1);
+    //--------------------------------------------------//
+
+    for ( j = 0; j < Nc ; j++)
+    {   
+        gsl_matrix_memcpy(Ainitial,A);
+        for (i=j;i < Np-0; i++){
+            if (i==j){
+                gsl_matrix_set(PHI,i,j,val);
+            }
+            else if (i==j+1)
+            {
+                gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,C,A,0,CA);
+                gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,CA,B,0,CAB_gen);
+                double vl2 = gsl_matrix_get(CAB_gen,0,0);
+                gsl_matrix_set(PHI,i,j,vl2);
+
+            }
+            
+            else{
+                
+                gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,Ainitial,A,0,Atemp);
+                // A temp is initialized as the A^2 and so on with the last command
+                //Do the actuall 
+                //-----------multiplications and so on for the CAB commands also remember to take and generate the actuall value as a double for the set functions 
+                gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,C,Atemp,0,CA);
+                
+                gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1,CA,B,0,CAB_gen);
+                double vl3 = gsl_matrix_get(CAB_gen,0,0);
+
+                gsl_matrix_set(PHI,i,j,vl3);
+
+                //Reassign the Anitian to the A temp
+                gsl_matrix_memcpy(Ainitial,Atemp);
+
+            }
+
+        }    
+    }
+    double rw = 10;
+    // --- 3. Compute Pure Hessian (Phi^T * Phi) ---
+    gsl_matrix *PhiT_Phi_pure = gsl_matrix_alloc(Nc, Nc);
+    gsl_blas_dgemm(CblasTrans, CblasNoTrans, 1.0, PHI, PHI, 0.0, PhiT_Phi_pure);
+
+    // Copy to PhiT_Phi for regularization
+    gsl_matrix *PhiT_Phi = gsl_matrix_alloc(Nc, Nc);
+    gsl_matrix_memcpy(PhiT_Phi, PhiT_Phi_pure);
+
+    // Apply rw to diagonal of PhiT_Phi
+    for (int k = 0; k < Nc; k++) {
+        double val = gsl_matrix_get(PhiT_Phi, k, k);
+        gsl_matrix_set(PhiT_Phi, k, k, val + rw);
+    }
+
+    // --- 4. Invert Matrix ---
+    gsl_matrix *PhiT_Phi_inv = gsl_matrix_alloc(Nc, Nc);
+    gsl_matrix *LU = gsl_matrix_alloc(Nc, Nc);
+    gsl_permutation *p = gsl_permutation_alloc(Nc);
+    int s;
+
+    gsl_matrix_memcpy(LU, PhiT_Phi);
+    gsl_linalg_LU_decomp(LU, p, &s);
+    gsl_linalg_LU_invert(LU, p, PhiT_Phi_inv);
+
+    // --- 5. Compute Phi^T * F ---
+    gsl_matrix *PhiT_F = gsl_matrix_alloc(Nc, 2);
+    gsl_blas_dgemm(CblasTrans, CblasNoTrans, 1.0, PHI, F, 0.0, PhiT_F);
+
+    // --- 6. Verification ---
+    gsl_matrix *Identity_Check = gsl_matrix_alloc(Nc, Nc);
+    gsl_blas_dgemm(CblasNoTrans, CblasNoTrans, 1.0, PhiT_Phi_inv, PhiT_Phi, 0.0, Identity_Check);
+
+// --- 7. Printing Section ---
+    print_matrix("Pure Hessian (Phi^T * Phi)", PhiT_Phi_pure); // Added this
+    print_matrix("Regularized Hessian (Phi^T * Phi + rw)", PhiT_Phi);
+    print_matrix("Hessian Inverse", PhiT_Phi_inv);
+    print_matrix("Verification (Inv * Regularized)", Identity_Check);
+    
+
+// --- Optimizer section ---
+    
+    // 1. Define current state x(ki) and reference Rs
+    gsl_vector *x_ki = gsl_vector_alloc(2);
+    gsl_vector_set(x_ki, 0, 0.1); // x1
+    gsl_vector_set(x_ki, 1, 0.2); // x2 (output)
+    
+    gsl_vector *Rs = gsl_vector_alloc(Np);
+    // Example: A ramp trajectory that reaches 1.0 at step Np
+    for (i = 0; i < Np; i++) {
+    double target = (double)(i + 1) / Np; 
+    gsl_vector_set(Rs, i, target);
+    }
+    
+    // 2. Intermediate vectors for the equation: (PhiT*Rs - PhiT*F*x_ki)
+    gsl_vector *PhiT_Rs = gsl_vector_alloc(Nc);
+    gsl_vector *PhiT_F_xki = gsl_vector_alloc(Nc);
+    gsl_vector *Error_Term = gsl_vector_alloc(Nc);
+    
+    // PhiT_Rs calculation (PhiT is 4x10, Rs is 10x1)
+    gsl_blas_dgemv(CblasTrans, 1.0, PHI, Rs, 0.0, PhiT_Rs);
+    
+    // PhiT_F_xki calculation (PhiT_F is 4x2, x_ki is 2x1)
+    gsl_blas_dgemv(CblasNoTrans, 1.0, PhiT_F, x_ki, 0.0, PhiT_F_xki);
+    
+    // Error_Term = PhiT_Rs - PhiT_F_xki
+    gsl_vector_memcpy(Error_Term, PhiT_Rs);
+    gsl_vector_sub(Error_Term, PhiT_F_xki);
+    
+    // 3. Calculate Plain DU (rw = 0)
+    // We need to invert the pure Hessian first
+    gsl_matrix *PhiT_Phi_pure_inv = gsl_matrix_alloc(Nc, Nc);
+    gsl_matrix_memcpy(LU, PhiT_Phi_pure); // Reuse LU buffer
+    gsl_linalg_LU_decomp(LU, p, &s);
+    gsl_linalg_LU_invert(LU, p, PhiT_Phi_pure_inv);
+    
+    gsl_vector *DU_plain = gsl_vector_alloc(Nc);
+    gsl_blas_dgemv(CblasNoTrans, 1.0, PhiT_Phi_pure_inv, Error_Term, 0.0, DU_plain);
+    
+    // 4. Calculate Regularized DU (rw = 10)
+    // Uses the PhiT_Phi_inv we already have from step 4
+    gsl_vector *DU_reg = gsl_vector_alloc(Nc);
+    gsl_blas_dgemv(CblasNoTrans, 1.0, PhiT_Phi_inv, Error_Term, 0.0, DU_reg);
+    
+    // --- Final Printouts ---
+    printf("\n--- Comparison of Delta U at x(ki)=[0.1, 0.2] ---\n");
+    printf("Index | Plain (rw=0) | Regularized (rw=10)\n");
+    for(int k=0; k<Nc; k++) {
+        printf("  %d   |   %8.4f   |   %8.4f\n", 
+               k, gsl_vector_get(DU_plain, k), gsl_vector_get(DU_reg, k));
+    }
+//--------------------------------------------------------------------------------//
+//-------------------------------------------------------------------------------//
+//=========================RECIDING HORIZON PROBLEM=============================//
+
+// 1. Create a "Master" reference that extends past your Np horizon
+int total_sim_steps = Np * 2; 
+gsl_vector *Rs_master = gsl_vector_alloc(total_sim_steps);
+for (i = 0; i < total_sim_steps; i++) {
+    double target = (double)(i + 1) / Np; 
+    gsl_vector_set(Rs_master, i, (target > 1.0) ? 1.0 : target); // Cap at 1.0
+}
+
+// Initialize matrices for the problem 
+gsl_matrix * X_matrix = gsl_matrix_alloc(Np,2);
+gsl_matrix * U_matrix = gsl_matrix_alloc(Np,1);
+gsl_vector * Rs_local = gsl_vector_alloc(Np); // The moving window
+
+// Initial values definitions
+gsl_matrix_set_zero(X_matrix);
+gsl_matrix_set_zero(U_matrix);
+
+// Start exactly where the open-loop prediction started
+gsl_matrix_set(X_matrix, 0, 1, 0.05); // y
+gsl_matrix_set(X_matrix, 0, 0, 0.1); // dx
+gsl_matrix_set(U_matrix, 0, 0, 0.0327); // u(k-1)
+
+double xm_prev, um_prev, x_temp, dx_temp, du_temp, u_temp;
+gsl_vector * x_ki_temp = gsl_vector_alloc(2);
+
+for (i = 1; i < Np; i++) {
+    
+    // =========== State calculation block ============ //
+    xm_prev = gsl_matrix_get(X_matrix, i-1, 1);
+    um_prev = gsl_matrix_get(U_matrix, i-1, 0);
+    
+    // Plant simulation step
+    x_temp = 0.8 * xm_prev + 0.1 * um_prev;
+    dx_temp = x_temp - xm_prev;
+    
+    gsl_matrix_set(X_matrix, i, 1, x_temp);
+    gsl_matrix_set(X_matrix, i, 0, dx_temp);
+    
+    gsl_vector_set(x_ki_temp, 0, dx_temp);
+    gsl_vector_set(x_ki_temp, 1, x_temp);
+
+    // =========== The Sliding Window Fix ============ //
+    // Grab the next 10 setpoints relative to the CURRENT step 'i'
+    // this section is basically to move the time window because this is a trajectory response to the rproble
+    //
+    for (int k = 0; k < Np; k++) {
+        gsl_vector_set(Rs_local, k, gsl_vector_get(Rs_master, i + k));
+    }
+
+    // Recompute PhiT_Rs for the NEW window position
+    gsl_blas_dgemv(CblasTrans, 1.0, PHI, Rs_local, 0.0, PhiT_Rs);
+    
+    // =============================================== //
+
+    // Recompute F(xk_i) element with new states
+    gsl_blas_dgemv(CblasNoTrans, 1.0, PhiT_F, x_ki_temp, 0.0, PhiT_F_xki);
+    
+    // Form the Error Term
+    gsl_vector_memcpy(Error_Term, PhiT_Rs);
+    gsl_vector_sub(Error_Term, PhiT_F_xki);
+    
+    // Calculate Delta U
+    gsl_blas_dgemv(CblasNoTrans, 1.0, PhiT_Phi_pure_inv, Error_Term, 0.0, DU_plain);
+    du_temp = gsl_vector_get(DU_plain, 0);
+    
+    // Calculate and assign actual U
+    u_temp = du_temp + um_prev;
+    gsl_matrix_set(U_matrix, i, 0, u_temp);
+    
+    // Reinitialize the state vector to zero
+    gsl_vector_set_zero(x_ki_temp);
+}
+
+// --- Final History Summary ---
+printf("\n============================================================\n");
+printf("            FINAL RECEDING HORIZON TRAJECTORY               \n");
+printf("============================================================\n");
+printf("%-6s | %-10s | %-10s | %-10s | %-10s\n", 
+       "Step", "State(dx)", "Output(y)", "Control(u)", "Setpoint");
+printf("-------|------------|------------|------------|-------------\n");
+
+for (i = 0; i < Np; i++) {
+    printf(" %-5d | %10.4f | %10.4f | %10.4f | %10.4f\n", 
+           i, 
+           gsl_matrix_get(X_matrix, i, 0), 
+           gsl_matrix_get(X_matrix, i, 1), 
+           gsl_matrix_get(U_matrix, i, 0),
+           gsl_vector_get(Rs_master, i)); // Print from master so it matches
+}
+printf("============================================================\n");
+
+
+
+
+
+
+
+
+
+
+
+    // --- Calculate Predicted Output Trajectory ---
+// Y = F*x_ki + PHI*DU_reg
+gsl_vector *Y = gsl_vector_alloc(Np);
+gsl_vector *F_xki = gsl_vector_alloc(Np);
+
+// F_xki = F * x_ki
+gsl_blas_dgemv(CblasNoTrans, 1.0, F, x_ki, 0.0, F_xki);
+
+// Y = PHI * DU_reg
+gsl_blas_dgemv(CblasNoTrans, 1.0, PHI, DU_reg, 0.0, Y);
+
+// Y = Y + F_xki
+gsl_vector_add(Y, F_xki);
+
+// --- Print the Trajectory ---
+printf("\n--- Open-Loop Trajectory Following ---\n");
+printf("Step | Reference | Predicted Output | Tracking Error\n");
+for(int k = 0; k < Np; k++) {
+    double ref = gsl_vector_get(Rs, k);
+    double out = gsl_vector_get(Y, k);
+    printf(" %2d  |  %8.4f |    %8.4f     |   %8.4f\n", 
+           k, ref, out, ref - out);
+}
+
+// --- FINAL CLEANUP (Keep only one of each!) ---
+    gsl_vector_free(Y); 
+    gsl_vector_free(F_xki);
+    gsl_vector_free(x_ki); 
+    gsl_vector_free(Rs);
+    gsl_vector_free(PhiT_Rs); 
+    gsl_vector_free(PhiT_F_xki);
+    gsl_vector_free(Error_Term); 
+    gsl_vector_free(DU_plain); 
+    gsl_vector_free(DU_reg); 
+    gsl_vector_free(x_ki_temp);
+
+    gsl_matrix_free(X_matrix); 
+    gsl_matrix_free(U_matrix);
+    gsl_matrix_free(A); gsl_matrix_free(B); gsl_matrix_free(C);
+    gsl_matrix_free(F); gsl_matrix_free(PHI);
+    gsl_matrix_free(PhiT_Phi); gsl_matrix_free(PhiT_Phi_inv);
+    gsl_matrix_free(LU); gsl_matrix_free(PhiT_F);
+    gsl_matrix_free(Identity_Check);
+    gsl_matrix_free(PhiT_Phi_pure_inv);
+    gsl_permutation_free(p);
+
+    return 0;
+}
